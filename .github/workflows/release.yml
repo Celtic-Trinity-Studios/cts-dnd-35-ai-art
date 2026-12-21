@@ -32,6 +32,7 @@ jobs:
             module.json \
             README.md \
             art-map.json \
+            item-map.json \
             scripts \
             assets \
             lang \

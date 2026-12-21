@@ -539,3 +539,29 @@ export function artForName(name, catalog, extra = {}) {
   const slug = resolveMonsterToken({ name, family: extra.family }, catalog?.tokens);
   return artPathForSlug(slug);
 }
+
+export function itemArtKey(type, name) {
+  return `${String(type || "").trim().toLowerCase()}:${normalizeNameKey(name)}`;
+}
+
+/**
+ * @param {string} name
+ * @param {string} type
+ * @param {{ itemsByKey?: Record<string, string>, itemsByName?: Record<string, string> }} catalog
+ * @returns {string}
+ */
+export function artForItem(name, type, catalog) {
+  const items = catalog?.itemsByKey ?? {};
+  if (type) {
+    const typed = items[itemArtKey(type, name)];
+    if (typed) return typed;
+  }
+  const key = normalizeNameKey(name);
+  if (key && catalog?.itemsByName?.[key]) return catalog.itemsByName[key];
+  if (!key) return "";
+  for (const fallbackType of ["equipment", "weapon", "armor", "spell", "feat", "class", "feature", "skill"]) {
+    const hit = items[itemArtKey(fallbackType, name)];
+    if (hit) return hit;
+  }
+  return "";
+}

@@ -4,6 +4,7 @@ tools/token-variants/
 tools/anatomy-guides/
 tools/hl-remain-bases.txt
 tools/hl-unmatched-now.txt
+tools/_icon_preview/
 
 # OS / editor
 .DS_Store

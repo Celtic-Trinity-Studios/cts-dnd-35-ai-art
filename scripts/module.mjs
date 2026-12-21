@@ -1,10 +1,12 @@
 /**
  * Private art overlay for CTS 3.5e SRD.
- * Restyles monster portraits and tokens at runtime without changing the public system packs.
+ * Restyles monster portraits, tokens, and compendium item icons at runtime
+ * without changing the public system packs.
  */
 
 import {
   MODULE_ID,
+  artForItem,
   artForName,
   isReplaceableArt,
 } from "./mapping.mjs";
@@ -12,6 +14,8 @@ import {
 const catalog = {
   byName: {},
   tokens: new Set(),
+  itemsByKey: {},
+  itemsByName: {},
 };
 
 let catalogReady = null;
@@ -29,16 +33,43 @@ function lookupArt(name, extra = {}) {
   return artForName(name, catalog, extra);
 }
 
+function lookupItemArt(name, type) {
+  return artForItem(name, type, catalog);
+}
+
 function isActorPack(pack) {
   return pack?.documentName === "Actor" || pack?.metadata?.type === "Actor";
 }
 
+function isItemPack(pack) {
+  return pack?.documentName === "Item" || pack?.metadata?.type === "Item";
+}
+
 function restyleIndex(pack) {
-  if (!isActorPack(pack) || !pack.index) return;
+  if (!pack?.index) return;
+  if (isActorPack(pack)) {
+    for (const entry of pack.index) {
+      const art = lookupArt(entry.name);
+      if (art) entry.img = art;
+    }
+    return;
+  }
+  if (!isItemPack(pack)) return;
   for (const entry of pack.index) {
-    const art = lookupArt(entry.name);
+    const art = lookupItemArt(entry.name, entry.type);
     if (art) entry.img = art;
   }
+}
+
+function applyImgPatch(doc, art) {
+  if (!doc || !art) return doc;
+  if (!isReplaceableArt(doc.img) || doc.img === art) return doc;
+  try {
+    doc.updateSource({ img: art });
+  } catch (_err) {
+    doc.img = art;
+  }
+  return doc;
 }
 
 function restyleActorDocument(actor) {
@@ -61,6 +92,18 @@ function restyleActorDocument(actor) {
   return actor;
 }
 
+function restyleItemDocument(item) {
+  if (!item || item.documentName !== "Item") return item;
+  return applyImgPatch(item, lookupItemArt(item.name, item.type));
+}
+
+function restyleDocument(doc) {
+  if (!doc) return doc;
+  if (doc.documentName === "Actor") return restyleActorDocument(doc);
+  if (doc.documentName === "Item") return restyleItemDocument(doc);
+  return doc;
+}
+
 function patchCompendiumCollection() {
   const CollectionClass = foundry.documents.collections.CompendiumCollection;
   if (CollectionClass.prototype._ctsAiArtPatched) return;
@@ -75,13 +118,13 @@ function patchCompendiumCollection() {
   const originalGetDocument = CollectionClass.prototype.getDocument;
   CollectionClass.prototype.getDocument = async function getDocument(...args) {
     const doc = await originalGetDocument.apply(this, args);
-    return restyleActorDocument(doc);
+    return restyleDocument(doc);
   };
 
   const originalGetDocuments = CollectionClass.prototype.getDocuments;
   CollectionClass.prototype.getDocuments = async function getDocuments(...args) {
     const docs = await originalGetDocuments.apply(this, args);
-    for (const doc of docs ?? []) restyleActorDocument(doc);
+    for (const doc of docs ?? []) restyleDocument(doc);
     return docs;
   };
 
@@ -94,6 +137,14 @@ async function loadCatalog() {
   const data = await response.json();
   catalog.byName = data.byName ?? {};
   catalog.tokens = new Set(data.tokens ?? []);
+
+  const itemResponse = await fetch(`modules/${MODULE_ID}/item-map.json`);
+  if (itemResponse.ok) {
+    const items = await itemResponse.json();
+    catalog.itemsByKey = items.byKey ?? {};
+    catalog.itemsByName = items.byName ?? {};
+    data.items = items;
+  }
   return data;
 }
 
@@ -108,8 +159,15 @@ function actorImportPatch(data) {
   return Object.keys(patch).length ? patch : null;
 }
 
+function itemImportPatch(data) {
+  if (!data?.name) return null;
+  const art = lookupItemArt(data.name, data.type);
+  if (!art || !isReplaceableArt(data.img) || data.img === art) return null;
+  return { img: art };
+}
+
 async function restyleWorld({ notify = true } = {}) {
-  if (!game.user?.isGM) return { actors: 0, tokens: 0 };
+  if (!game.user?.isGM) return { actors: 0, tokens: 0, items: 0 };
 
   const actorUpdates = [];
   for (const actor of game.actors ?? []) {
@@ -141,11 +199,34 @@ async function restyleWorld({ notify = true } = {}) {
     }
   }
 
-  if (notify) {
-    const key = actorUpdates.length || tokenCount ? "CTSAIART.RestyleWorldDone" : "CTSAIART.RestyleWorldNone";
-    ui.notifications.info(localize(key, { actors: actorUpdates.length, tokens: tokenCount }));
+  const worldItemUpdates = [];
+  for (const item of game.items ?? []) {
+    const art = lookupItemArt(item.name, item.type);
+    if (!art || !isReplaceableArt(item.img) || item.img === art) continue;
+    worldItemUpdates.push({ _id: item.id, img: art });
   }
-  return { actors: actorUpdates.length, tokens: tokenCount };
+  if (worldItemUpdates.length) await Item.updateDocuments(worldItemUpdates);
+
+  let embeddedItemCount = 0;
+  for (const actor of game.actors ?? []) {
+    const itemUpdates = [];
+    for (const item of actor.items ?? []) {
+      const art = lookupItemArt(item.name, item.type);
+      if (!art || !isReplaceableArt(item.img) || item.img === art) continue;
+      itemUpdates.push({ _id: item.id, img: art });
+    }
+    if (itemUpdates.length) {
+      await actor.updateEmbeddedDocuments("Item", itemUpdates);
+      embeddedItemCount += itemUpdates.length;
+    }
+  }
+
+  const itemCount = worldItemUpdates.length + embeddedItemCount;
+  if (notify) {
+    const key = actorUpdates.length || tokenCount || itemCount ? "CTSAIART.RestyleWorldDone" : "CTSAIART.RestyleWorldNone";
+    ui.notifications.info(localize(key, { actors: actorUpdates.length, tokens: tokenCount, items: itemCount }));
+  }
+  return { actors: actorUpdates.length, tokens: tokenCount, items: itemCount };
 }
 
 class RestyleWorldMenu extends foundry.appv1.api.FormApplication {
@@ -196,13 +277,14 @@ Hooks.once("setup", async () => {
     module.api = {
       catalog: data,
       lookupArt,
+      lookupItemArt,
       restyleWorld,
     };
   }
   game.ctsAiArt = module?.api;
 
   for (const pack of game.packs ?? []) {
-    if (!isActorPack(pack)) continue;
+    if (!isActorPack(pack) && !isItemPack(pack)) continue;
     await pack.getIndex();
     restyleIndex(pack);
   }
@@ -211,6 +293,11 @@ Hooks.once("setup", async () => {
 Hooks.on("preCreateActor", (actor, data) => {
   const patch = actorImportPatch(data);
   if (patch) actor.updateSource(patch);
+});
+
+Hooks.on("preCreateItem", (item, data) => {
+  const patch = itemImportPatch(data);
+  if (patch) item.updateSource(patch);
 });
 
 Hooks.on("preCreateToken", (token, data) => {
@@ -224,27 +311,27 @@ Hooks.on("preCreateToken", (token, data) => {
   }
 });
 
-async function restyleActorPacks() {
+async function restylePacks() {
   await ensureCatalog();
   for (const pack of game.packs ?? []) {
-    if (!isActorPack(pack)) continue;
+    if (!isActorPack(pack) && !isItemPack(pack)) continue;
     await pack.getIndex();
     restyleIndex(pack);
-    for (const doc of pack.contents ?? []) restyleActorDocument(doc);
+    for (const doc of pack.contents ?? []) restyleDocument(doc);
   }
 }
 
 Hooks.once("ready", async () => {
-  await restyleActorPacks();
+  await restylePacks();
   if (!game.user?.isGM) return;
   if (!game.settings.get(MODULE_ID, "restyleWorldOnReady")) return;
   await restyleWorld({ notify: false });
 });
 
 Hooks.on("updateCompendium", () => {
-  restyleActorPacks();
+  restylePacks();
 });
 
 Hooks.on("ctsDnd35CompendiumChanged", () => {
-  restyleActorPacks();
+  restylePacks();
 });
