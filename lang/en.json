@@ -1,0 +1,13 @@
+{
+  "CTSAIART": {
+    "RestyleWorld": {
+      "Name": "Restyle world monsters",
+      "Hint": "Replace system monster icons on world NPCs and placed tokens that still use the public system art.",
+      "Label": "Restyle now",
+      "AutoName": "Restyle world monsters on load",
+      "AutoHint": "When the world loads, replace public system monster icons on NPCs and tokens that still use them."
+    },
+    "RestyleWorldDone": "Updated {actors} world monsters and {tokens} tokens.",
+    "RestyleWorldNone": "No world monsters needed a new portrait."
+  }
+}

@@ -1,0 +1,13 @@
+# Local generation / review artifacts
+tools/generate-extra.log
+tools/token-variants/
+tools/anatomy-guides/
+tools/hl-remain-bases.txt
+tools/hl-unmatched-now.txt
+
+# OS / editor
+.DS_Store
+Thumbs.db
+*.pyc
+__pycache__/
+node_modules/
