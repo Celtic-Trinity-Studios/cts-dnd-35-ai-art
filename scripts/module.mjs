@@ -110,19 +110,23 @@ function patchCompendiumCollection() {
 
   const originalGetIndex = CollectionClass.prototype.getIndex;
   CollectionClass.prototype.getIndex = async function getIndex(...args) {
+    await ensureCatalog();
     const index = await originalGetIndex.apply(this, args);
     restyleIndex(this);
+    if (index && index !== this.index) restyleIndex({ documentName: this.documentName, metadata: this.metadata, index });
     return index;
   };
 
   const originalGetDocument = CollectionClass.prototype.getDocument;
   CollectionClass.prototype.getDocument = async function getDocument(...args) {
+    await ensureCatalog();
     const doc = await originalGetDocument.apply(this, args);
     return restyleDocument(doc);
   };
 
   const originalGetDocuments = CollectionClass.prototype.getDocuments;
   CollectionClass.prototype.getDocuments = async function getDocuments(...args) {
+    await ensureCatalog();
     const docs = await originalGetDocuments.apply(this, args);
     for (const doc of docs ?? []) restyleDocument(doc);
     return docs;
@@ -131,21 +135,29 @@ function patchCompendiumCollection() {
   CollectionClass.prototype._ctsAiArtPatched = true;
 }
 
+function catalogUrl(file) {
+  const version = game?.modules?.get?.(MODULE_ID)?.version || "dev";
+  return `modules/${MODULE_ID}/${file}?v=${encodeURIComponent(version)}&t=${Date.now()}`;
+}
+
 async function loadCatalog() {
-  const response = await fetch(`modules/${MODULE_ID}/art-map.json`);
+  const response = await fetch(catalogUrl("art-map.json"), { cache: "no-store" });
   if (!response.ok) throw new Error(`CTS AI Art could not load art-map.json (${response.status})`);
   const data = await response.json();
   catalog.byName = data.byName ?? {};
   catalog.tokens = new Set(data.tokens ?? []);
 
-  const itemResponse = await fetch(`modules/${MODULE_ID}/item-map.json`);
-  if (itemResponse.ok) {
-    const items = await itemResponse.json();
-    catalog.itemsByKey = items.byKey ?? {};
-    catalog.itemsByName = items.byName ?? {};
-    data.items = items;
-  }
+  const itemResponse = await fetch(catalogUrl("item-map.json"), { cache: "no-store" });
+  if (!itemResponse.ok) throw new Error(`CTS AI Art could not load item-map.json (${itemResponse.status})`);
+  const items = await itemResponse.json();
+  catalog.itemsByKey = items.byKey ?? {};
+  catalog.itemsByName = items.byName ?? {};
+  data.items = items;
   return data;
+}
+
+function refreshSearchIndex() {
+  Hooks.callAll("ctsDnd35CompendiumChanged");
 }
 
 function actorImportPatch(data) {
@@ -180,7 +192,13 @@ async function restyleWorld({ notify = true } = {}) {
     if (isReplaceableArt(tokenSrc) && tokenSrc !== art) patch["prototypeToken.texture.src"] = art;
     if (Object.keys(patch).length > 1) actorUpdates.push(patch);
   }
-  if (actorUpdates.length) await Actor.updateDocuments(actorUpdates);
+  if (actorUpdates.length) {
+    try {
+      await Actor.updateDocuments(actorUpdates);
+    } catch (err) {
+      console.warn("CTS AI Art | Unable to restyle world actors.", err);
+    }
+  }
 
   let tokenCount = 0;
   for (const scene of game.scenes ?? []) {
@@ -205,7 +223,13 @@ async function restyleWorld({ notify = true } = {}) {
     if (!art || !isReplaceableArt(item.img) || item.img === art) continue;
     worldItemUpdates.push({ _id: item.id, img: art });
   }
-  if (worldItemUpdates.length) await Item.updateDocuments(worldItemUpdates);
+  if (worldItemUpdates.length) {
+    try {
+      await Item.updateDocuments(worldItemUpdates);
+    } catch (err) {
+      console.warn("CTS AI Art | Unable to restyle world items.", err);
+    }
+  }
 
   let embeddedItemCount = 0;
   for (const actor of game.actors ?? []) {
@@ -216,8 +240,12 @@ async function restyleWorld({ notify = true } = {}) {
       itemUpdates.push({ _id: item.id, img: art });
     }
     if (itemUpdates.length) {
-      await actor.updateEmbeddedDocuments("Item", itemUpdates);
-      embeddedItemCount += itemUpdates.length;
+      try {
+        await actor.updateEmbeddedDocuments("Item", itemUpdates);
+        embeddedItemCount += itemUpdates.length;
+      } catch (err) {
+        console.warn(`CTS AI Art | Unable to restyle items on ${actor.name}.`, err);
+      }
     }
   }
 
@@ -321,17 +349,62 @@ async function restylePacks() {
   }
 }
 
+let restyleTimer = 0;
+let restyleInFlight = null;
+let restyleQueued = false;
+
+function importInProgress() {
+  return game?.ctsDnd35Importing === true;
+}
+
+async function runRestylePacks() {
+  if (importInProgress()) {
+    restyleQueued = true;
+    return;
+  }
+  if (restyleInFlight) {
+    restyleQueued = true;
+    return restyleInFlight;
+  }
+  restyleInFlight = (async () => {
+    try {
+      await restylePacks();
+    } catch (err) {
+      console.warn("CTS AI Art | Unable to restyle compendium packs.", err);
+    } finally {
+      restyleInFlight = null;
+      if (restyleQueued && !importInProgress()) {
+        restyleQueued = false;
+        scheduleRestylePacks();
+      }
+    }
+  })();
+  return restyleInFlight;
+}
+
+function scheduleRestylePacks() {
+  if (importInProgress()) {
+    restyleQueued = true;
+    return;
+  }
+  clearTimeout(restyleTimer);
+  restyleTimer = setTimeout(() => {
+    void runRestylePacks();
+  }, 400);
+}
+
 Hooks.once("ready", async () => {
   await restylePacks();
+  refreshSearchIndex();
   if (!game.user?.isGM) return;
   if (!game.settings.get(MODULE_ID, "restyleWorldOnReady")) return;
   await restyleWorld({ notify: false });
 });
 
 Hooks.on("updateCompendium", () => {
-  restylePacks();
+  scheduleRestylePacks();
 });
 
 Hooks.on("ctsDnd35CompendiumChanged", () => {
-  restylePacks();
+  scheduleRestylePacks();
 });
